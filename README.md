@@ -1,196 +1,184 @@
-# CDC Data Pipeline on Databricks (Olist)
+# CDC Data Pipeline on Databricks
 
-An end-to-end Change Data Capture (CDC) pipeline built on Databricks. It ingests inserts, updates and deletes from a simulated source system, applies them with the Medallion architecture (Bronze → Silver → Gold), and keeps both a current-state view (SCD Type 1) and full history (SCD Type 2).
+An end-to-end Change Data Capture (CDC) pipeline on Databricks (Unity Catalog, Auto Loader, Lakeflow Declarative Pipelines, Lakeflow Jobs, Delta Lake). It ingests inserts, updates and deletes from a simulated source system, applies them with the Medallion architecture (Bronze → Silver → Gold), and keeps both the current state (SCD Type 1) and the full history (SCD Type 2).
 
-- **Platform:** Databricks Free Edition, serverless compute, Unity Catalog
-- **Dataset:** [Olist Brazilian E-Commerce](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) (Kaggle, CC BY-NC-SA 4.0). The data is not included in this repo.
-- **Source system:** a file-based CDC simulator that writes Debezium-style JSON events into a Unity Catalog Volume
-
----
+Author: <Muhammad Arslan>
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    A[Olist CSVs<br/>UC Volume] --> B[Simulator notebook<br/>02_simulator]
-    B -->|Debezium-style JSON<br/>batch_000..N| C[(Landing<br/>UC Volume)]
-    C -->|Auto Loader<br/>03_bronze| D[(Bronze<br/>append-only raw events)]
-    D -->|Lakeflow Declarative Pipeline<br/>AUTO CDC + expectations| E[(Silver<br/>SCD1 + SCD2)]
-    D -.->|bad records| Q[(Quarantine)]
-    E -->|Materialized views<br/>Change Data Feed enabled| F[(Gold)]
-    F --> G[AI/BI Dashboard]
-    J{{Lakeflow Job<br/>cdc_end_to_end}} -.orchestrates.-> B
-    J -.-> D
-    J -.-> E
+    A["Olist CSV files<br/>(UC Volume)"] --> B["CDC simulator<br/>02_simulator"]
+    B --> C["Landing<br/>JSON CDC events (UC Volume)"]
+    C --> D["Bronze<br/>Auto Loader, append-only"]
+    D --> E["Silver<br/>AUTO CDC: SCD1 + SCD2<br/>expectations + quarantine"]
+    E --> F["Gold<br/>materialized views"]
+    F --> G["AI/BI dashboard"]
+    B --> H["Truth tables<br/>(expected final state)"]
+    E -.->|reconcile| H
 ```
 
 | Layer | Contents | Technique |
 |---|---|---|
-| Landing | Raw JSON CDC files in a UC Volume | Simulator notebook |
-| Bronze | Append-only raw events + ingest metadata (`<table>_raw`) | Auto Loader (`cloudFiles`), schema evolution, rescued data column |
-| Silver | `orders` (SCD1), `order_items` (SCD1), `products` (SCD1), `customers` (SCD2) | `AUTO CDC INTO` with `SEQUENCE BY sequence_num`, `APPLY AS DELETE WHEN op = 'D'` |
-| Quarantine | Rows failing expectations | `EXPECT ... ON VIOLATION DROP ROW` plus quarantine tables |
-| Gold | Daily sales, order funnel, order status counts, delivery SLA | Materialized views, Change Data Feed enabled on Silver |
+| Landing | Raw JSON CDC files in a Unity Catalog Volume | Simulator notebook |
+| Bronze | Append-only raw events plus ingest metadata | Auto Loader (`cloudFiles`), schema evolution, rescued data column |
+| Silver | `orders`, `order_items`, `products` (SCD1), `customers` (SCD2) | `AUTO CDC INTO` with `SEQUENCE BY sequence_num`, `APPLY AS DELETE WHEN op = 'D'` |
+| Quarantine | Rows that fail data quality rules | Expectations plus quarantine tables |
+| Gold | Daily sales, order funnel, order status counts, delivery SLA | Materialized views |
 
-Unity Catalog layout: catalog `cdc_project`, schemas `landing`, `bronze`, `silver`, `gold`.
+All objects live in Unity Catalog: catalog `cdc_project`, schemas `landing`, `bronze`, `silver`, `gold`.
 
----
+## Dataset
 
-## CDC event format
-
-Every event is a JSON record with Debezium-style metadata plus the row payload:
-
-| Field | Meaning |
-|---|---|
-| `op` | `I` (insert), `U` (update), `D` (delete) |
-| `event_ts` | When the change happened at the source |
-| `sequence_num` | Monotonic ordering key used by `SEQUENCE BY` |
-| `source_table` | Source table name |
-| `payload` | The row data |
-
-### Simulated edge cases
-
-The simulator starts from a snapshot of orders as of **2018-01-01** (45,430 orders), then replays later changes as batches `batch_001` to `batch_006`. It injects:
-
-- customer city changes (1,451)
-- order cancellations (1,234)
-- deletes (994 orders, 1,101 order items, 500 customers)
-- duplicate events
-- late and out-of-order events
-- a new column (`sales_channel`) from batch 4
-- malformed records (5 orders and 5 order items in batch 4)
-
-It also builds **truth tables** (`truth_orders`, `truth_customers`, `truth_order_items`, `truth_products`, `truth_customers_history`) in `cdc_project.landing`. These are the ground truth that Silver is reconciled against.
-
----
+[Olist Brazilian E-Commerce Public Dataset](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) (Kaggle, CC BY-NC-SA 4.0): about 100k real orders from 2016 to 2018 across 9 CSV files. Orders move through statuses with a timestamp for each step, which makes realistic update events possible.
 
 ## Repository structure
 
 ```
-.
-├── README.md
-├── notebooks/
-│   ├── 01_profiling.ipynb          # Olist profiling (row counts, keys, nulls)
-│   ├── 02_simulator.ipynb          # CDC simulator (parameterised)
-│   ├── 03_bronze.ipynb             # Auto Loader ingestion into Bronze
-│   ├── 04_...                      # Gold / checks (as applicable)
-│   └── 05_demo_restart.ipynb       # Scenario 9: restart mid-batch demo
-├── pipelines/
-│   └── cdc_silver/                 # Lakeflow Declarative Pipeline SQL (Silver)
-├── gold/                           # Gold materialized view SQL
-├── jobs/
-│   └── cdc_end_to_end.json         # Job definition (optional export)
-└── docs/
-    └── dashboard.png               # Screenshot of the AI/BI dashboard
+README.md
+docs/design.md                 design note (event schema, decisions)
+notebooks/
+  00_setup                     catalog, schemas, volume
+  01_profiling                 row counts, keys, nulls, status mix
+  02_simulator                 CDC simulator (parameterised)
+  03_bronze                    Auto Loader ingestion
+  04_demo_new_column           scenario 7 demo
+  05_demo_restart              scenario 9 demo
+pipelines/cdc_silver.sql       Silver and Gold (Lakeflow Declarative Pipeline)
 ```
-
-> Adjust file names to match what you actually committed.
-
----
 
 ## Setup
 
-1. Create a Databricks Free Edition workspace (serverless compute is sufficient).
-2. Create the catalog and schemas:
+1. Use a Databricks Free Edition workspace (serverless compute is enough).
+2. Create the catalog `cdc_project` (Catalog → Create catalog), then run:
    ```sql
-   CREATE CATALOG IF NOT EXISTS cdc_project;
    CREATE SCHEMA IF NOT EXISTS cdc_project.landing;
    CREATE SCHEMA IF NOT EXISTS cdc_project.bronze;
    CREATE SCHEMA IF NOT EXISTS cdc_project.silver;
    CREATE SCHEMA IF NOT EXISTS cdc_project.gold;
    CREATE VOLUME IF NOT EXISTS cdc_project.landing.raw_files;
    ```
-3. Download the Olist dataset from Kaggle and upload the 9 CSVs to
-   `/Volumes/cdc_project/landing/raw_files/olist/`.
+3. Download the Olist dataset from Kaggle, unzip it, and upload the 9 CSV files to `/Volumes/cdc_project/landing/raw_files/olist/`.
 4. Import the notebooks from `notebooks/` into the workspace.
-5. Create the Lakeflow Declarative Pipeline `cdc_silver` (SQL) from `pipelines/cdc_silver/` with default catalog `cdc_project` and default schema `silver`.
-
-No secrets or hard-coded credentials are used. Catalog, schema and volume paths are set through notebook parameters.
-
----
+5. Create an ETL pipeline named `cdc_silver` (default catalog `cdc_project`, default schema `silver`) and paste `pipelines/cdc_silver.sql` into its transformation file.
+6. Create the job `cdc_end_to_end` (see below).
 
 ## How to run
 
-### One click (recommended)
+**Option 1: the job (no manual steps).** `cdc_end_to_end` has three tasks:
 
-Run the Lakeflow Job **`cdc_end_to_end`**. It chains:
+1. `simulator`: notebook `02_simulator`
+2. `bronze`: notebook `03_bronze` with parameter `reset_bronze = true`
+3. `silver_gold`: the `cdc_silver` pipeline, with a full refresh
 
-1. `02_simulator`: regenerates snapshot, change batches, edge cases and truth tables
-2. `03_bronze` with `reset_bronze=true`: ingests all batches into Bronze
-3. `cdc_silver` pipeline with full refresh: applies CDC into Silver, then refreshes Gold
+A failure email notification is configured on the job. A full run takes about 6 minutes.
 
-It takes about 6 minutes end to end and sends an email on failure.
+**Option 2: by hand.** Run `02_simulator`, then `03_bronze`, then run the `cdc_silver` pipeline.
 
-### Step by step
+The job rebuilds everything from scratch on each run (the simulator rewrites its files, Bronze is reset, the pipeline does a full refresh), so results are repeatable.
 
-Run `02_simulator`, then `03_bronze`, then start the `cdc_silver` pipeline, then check the Gold tables and the dashboard.
+### Simulator parameters (widgets)
 
-For incremental runs (new batch arrives), run `03_bronze` with `reset_bronze=false` and start the pipeline **without** full refresh.
+| Widget | Default | Meaning |
+|---|---|---|
+| `cutoff_date` | 2018-01-01 | Orders placed up to this date form the initial snapshot |
+| `num_batches` | 6 | Number of change batches |
+| `seed` | 42 | Makes every run repeatable |
+| `reset` | true | Delete and recreate the event files |
+| `city_changes` | 1500 | Customers who move city (SCD2 history) |
+| `delete_pct` | 1.0 | Percent of orders deleted |
+| `gdpr_deletes` | 500 | Customers deleted |
+| `dup_pct` | 1.0 | Percent of events sent twice |
+| `late_pct` | 2.0 | Percent of updates that arrive one batch late |
+| `schema_change_batch` | 4 | Batch from which the new column `sales_channel` appears |
 
----
+## CDC event schema
 
-## Results
+Every event, for every table, has the same envelope:
 
-| Table | Rows (current state) |
+| Field | Meaning |
 |---|---|
-| `silver.orders` | 98,447 (5 malformed rows quarantined) |
-| `silver.order_items` | 111,549 (5 malformed rows quarantined) |
-| `silver.customers` (current) | 98,941 |
-| `silver.customers` (SCD2 history) | 100,892 |
-| `silver.products` | 32,951 |
+| `event_id` | Unique ID of the event |
+| `op` | `I` insert, `U` update, `D` delete |
+| `event_ts` | When the change happened at the source |
+| `sequence_num` | Increasing number in true change order; decides which event wins |
+| `source_table` | `orders`, `customers`, `order_items` or `products` |
+| `payload` | The row's columns (for deletes, the last known row) |
 
-All Silver tables were reconciled with `EXCEPT` queries against the truth tables in both directions; both returned zero rows. Gold revenue matches the truth (difference 0).
+Files are written to `cdc_events/<table>/batch_000` (the snapshot) up to `batch_006`.
 
----
+## Edge cases injected by the simulator
 
-## Test scenarios
-
-| # | Scenario | Expected result | Status |
-|---|---|---|---|
-| 1 | Initial full load | Silver row counts = snapshot counts | Passed |
-| 2 | Status update on existing order | SCD1 row updated in place | Passed |
-| 3 | Customer changes city | SCD2: old row closed (`__END_AT` set), new current row | Passed |
-| 4 | Delete event | Row removed (SCD1) / closed (SCD2) | Passed |
-| 5 | Duplicate event | No duplicate rows | Passed |
-| 6 | Out-of-order events | Latest `sequence_num` wins | Passed |
-| 7 | New column appears in source | Schema evolves; pipeline doesn't break | Passed (first ingest fails with `UNKNOWN_FIELD_EXCEPTION`, retry succeeds) |
-| 8 | Malformed record | Lands in quarantine, pipeline continues | Passed |
-| 9 | Pipeline restart mid-batch | No data loss or double-apply | **[update after demo]** |
-
-Idempotency: the simulator was run twice and produced identical fingerprints, and the job can be re-run end to end with identical Silver state.
-
----
+| Case | Amount in the default run |
+|---|---|
+| Customer city changes | 1,451 customers |
+| Cancellations (orders that were really canceled or unavailable) | 1,234 |
+| Deleted orders / their items / deleted customers | 994 / 1,101 / 500 |
+| Duplicate events | about 1% (2,181 order events) |
+| Late updates (arrive one batch late, so out of order) | 3,263 order updates; 1,936 orders affected |
+| New column `sales_channel` in orders | from batch 4 |
+| Malformed records | 5 orders with no `order_id`, 5 items with a negative price |
 
 ## Design decisions
 
-- **File-based simulator instead of a real database.** Keeps everything inside Databricks Free Edition. Events carry Debezium-style metadata so a real Debezium source could replace it later.
-- **Append-only Bronze.** Raw events are never modified. Duplicates and out-of-order events are resolved in Silver, not Bronze.
-- **`sequence_num` as the ordering key.** `event_ts` can tie or arrive late; a monotonic sequence is deterministic. `AUTO CDC` uses it in `SEQUENCE BY`, so replay order does not matter.
-- **Timestamps cast in Silver.** Bronze stores them as strings (as delivered in JSON), so Bronze never fails on format issues.
-- **SCD1 vs SCD2 split.** Orders, items and products only need the current state. Customers keep history because address changes matter analytically.
-- **Expectations plus quarantine.** Bad records are dropped from Silver and kept in quarantine tables for inspection, so the pipeline keeps running.
-- **Schema evolution with rescued data.** Auto Loader is set to evolve schema and keep a rescued data column. A new column makes the stream stop once, then pick the new column up on restart.
-- **Truth tables for verification.** The simulator computes the expected final state independently, so reconciliation is a real check rather than a self-comparison.
-- **Change Data Feed on Silver.** Enabled to allow incremental downstream propagation.
+- **Ordering by `sequence_num`**, not by arrival order or `event_ts`: the newest sequence wins, so duplicates and out-of-order events resolve themselves.
+- **`customers` is keyed on `customer_id`** (orders join on it). `customer_unique_id` is kept as an attribute.
+- **Bronze keeps raw data.** Timestamps stay as strings in Bronze and are cast in Silver.
+- **One landing folder per source table**, so each Bronze table has a clean schema.
+- **SCD2 for customers.** `__START_AT` and `__END_AT` hold sequence numbers (not dates), because the sequence column is `sequence_num`. A current row has `__END_AT` empty.
+- **Data quality:** expectations drop invalid rows, and quarantine tables keep them for inspection. An unknown `op` code fails the update.
+- **Clean event log versus delivered files.** The simulator keeps a clean log (`sim_events_*`) and writes noisy files (duplicates, late, malformed) from it. The truth tables are computed from the clean log, so there is an independent answer key.
+- **Change Data Feed is enabled on the Silver tables** so downstream consumers can read only what changed.
+- **Gold is built as materialized views in the same pipeline**, so one pipeline run refreshes Silver and Gold in the right order.
 
----
+## Data quality rules
 
-## Known limitations
+| Table | Rule | Action |
+|---|---|---|
+| orders | `order_id` not null; `sequence_num` not null | drop row (also stored in `orders_quarantine`) |
+| orders, order_items, products, customers | `op` in (I, U, D) | fail the update |
+| order_items | `order_id`, `order_item_id` not null; `price >= 0` | drop row (also stored in `order_items_quarantine`) |
+| products, customers | key not null | drop row |
 
-- The Databricks Git folder integration was not usable in this workspace, so code was committed to GitHub manually.
-- The job rebuilds Bronze (`reset_bronze=true`) and does a full Silver refresh each run; it is a demo job, not an incremental production schedule.
-- Stretch items (foreachBatch + `MERGE INTO`, pytest, Asset Bundle, real Postgres + Debezium source) are not implemented.
+## Test scenarios and results
 
----
+| # | Scenario | Expected | Evidence | Status |
+|---|---|---|---|---|
+| 1 | Initial full load | Counts equal the snapshot | `batch_000` loaded to Bronze: 45,430 orders, 45,430 customers, 51,234 items, 32,951 products | ✓ |
+| 2 | Status update on an existing order | SCD1 row updated in place | Silver `orders` equals `truth_orders` (no difference in either direction) | ✓ |
+| 3 | Customer changes city | SCD2: old row closed, new current row | Moved customers have two rows: old `__END_AT` filled, new one empty | ✓ |
+| 4 | Delete event | Row removed (SCD1) or closed (SCD2) | 98,447 orders and 111,549 items in Silver after 994 / 1,101 deletes; 500 deleted customers closed | ✓ |
+| 5 | Duplicate event | No duplicate rows | 2,181 duplicate order events in Bronze, none in Silver | ✓ |
+| 6 | Out-of-order events | Latest `sequence_num` wins | 1,936 orders with out-of-order arrival; Silver still equals the truth table | ✓ |
+| 7 | New column appears | Schema evolves, pipeline does not break | `04_demo_new_column`: Bronze stopped safely, the retry added `coupon_code`, Silver unchanged | ✓ |
+| 8 | Malformed record | Lands in quarantine, pipeline continues | 5 rows in `orders_quarantine`, 5 in `order_items_quarantine` | ✓ |
+| 9 | Pipeline restart mid-run | No data loss, no double-apply | `05_demo_restart`: <add your result> | <✓> |
+
+### Reconciliation (Silver and Gold against the truth tables)
+
+| Table | Rows | Matches truth |
+|---|---|---|
+| Bronze `orders_raw` / `customers_raw` / `order_items_raw` / `products_raw` | 267,164 / 101,988 / 114,383 / 32,951 | n/a (raw, includes duplicates) |
+| Silver `orders` | 98,447 | ✓ |
+| Silver `order_items` | 111,549 | ✓ |
+| Silver `products` | 32,951 | ✓ |
+| Silver `customers` (SCD2) | 100,892 versions, 98,941 current | ✓ |
+| Gold total revenue | 13,347,174.8 | ✓ equals the truth tables |
+
+The full job rebuild gives identical results on every run.
 
 ## Dashboard
 
-![CDC Olist Dashboard](docs/dashboard.png)
+`CDC Olist Dashboard` has three charts: revenue per day, the order funnel (created → approved → shipped → delivered), and on-time delivery percentage by month.
 
-Three charts on Gold: revenue over time, order funnel by status, and on-time delivery.
+## Known limitations
 
----
+- The Databricks Git folder integration returned an I/O error on this Free Edition workspace, so the code was exported and added to GitHub manually.
+- The pipeline SQL refers to the catalog name `cdc_project` directly; change it if you use another catalog.
+- Only updates are delivered late; inserts and deletes arrive on time.
+- The job rebuilds from scratch on every run, which suits a demo but is not how an incremental production job would run.
+- The first and last months of the dataset have very few orders, so the monthly on-time percentage is noisy there.
 
 ## Credits
 
-Dataset: Olist, *Brazilian E-Commerce Public Dataset by Olist* (Kaggle), licensed CC BY-NC-SA 4.0.
+Data: Olist Brazilian E-Commerce Public Dataset on Kaggle (CC BY-NC-SA 4.0, non-commercial use).
