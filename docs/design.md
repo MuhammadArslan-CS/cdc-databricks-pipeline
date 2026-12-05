@@ -28,7 +28,4 @@ Profiling: orders 99,441 rows; customers 99,441 rows (96,096 distinct `customer_
 - Gold is built as materialized views in the same pipeline; Change Data Feed is enabled on Silver.
 - The job rebuilds everything from scratch on each run (simulator, Bronze reset, pipeline full refresh).
 
-## Questions for review
-1. Is `customer_id` the right SCD2 key?
-2. Are a cutoff of 2018-01-01 and 6 batches acceptable?
-3. Is it acceptable to generate cancellations synthetically?
+
