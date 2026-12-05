@@ -1,0 +1,10 @@
+# Databricks notebook source
+# MAGIC %sql
+# MAGIC USE CATALOG cdc_project;
+# MAGIC
+# MAGIC CREATE SCHEMA IF NOT EXISTS landing;
+# MAGIC CREATE SCHEMA IF NOT EXISTS bronze;
+# MAGIC CREATE SCHEMA IF NOT EXISTS silver;
+# MAGIC CREATE SCHEMA IF NOT EXISTS gold;
+# MAGIC
+# MAGIC CREATE VOLUME IF NOT EXISTS cdc_project.landing.raw_files;

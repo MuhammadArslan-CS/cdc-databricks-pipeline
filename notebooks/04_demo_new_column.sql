@@ -1,0 +1,16 @@
+-- Databricks notebook source
+-- MAGIC %python
+-- MAGIC from pyspark.sql import functions as F
+-- MAGIC
+-- MAGIC EVENTS = "/Volumes/cdc_project/landing/raw_files/cdc_events"
+-- MAGIC STAGE = "cdc_project.landing"
+-- MAGIC
+-- MAGIC # 20 existing update events, re-sent with a brand-new field in the payload
+-- MAGIC src = (spark.table(f"{STAGE}.sim_events_orders")
+-- MAGIC          .filter("op = 'U'").orderBy("event_id").limit(20)
+-- MAGIC          .drop("batch_no"))
+-- MAGIC
+-- MAGIC new = src.withColumn("payload", F.col("payload").withField("coupon_code", F.lit("PROMO10")))
+-- MAGIC new.coalesce(1).write.mode("overwrite").json(f"{EVENTS}/orders/batch_007")
+-- MAGIC
+-- MAGIC print("written:", new.count(), "events with the new column coupon_code")
