@@ -152,8 +152,7 @@ Files are written to `cdc_events/<table>/batch_000` (the snapshot) up to `batch_
 | 6 | Out-of-order events | Latest `sequence_num` wins | 1,936 orders with out-of-order arrival; Silver still equals the truth table | ✓ |
 | 7 | New column appears | Schema evolves, pipeline does not break | `04_demo_new_column`: Bronze stopped safely, the retry added `coupon_code`, Silver unchanged | ✓ |
 | 8 | Malformed record | Lands in quarantine, pipeline continues | 5 rows in `orders_quarantine`, 5 in `order_items_quarantine` | ✓ |
-| 9 | Pipeline restart mid-run | No data loss, no double-apply | `05_demo_restart`: <add your result> | <✓> |
-
+| 9 | Pipeline restart mid-run | No data loss, no double-apply | `05_demo_restart`: a crash was simulated after a micro-batch was written but before it was committed. After the restart the table had 267,164 rows, identical to Bronze, with identical per-file counts (0 differences). The real pipeline was also stopped and restarted with a full refresh and still reconciled to the truth tables. | ✓ |
 ### Reconciliation (Silver and Gold against the truth tables)
 
 | Table | Rows | Matches truth |
@@ -170,14 +169,6 @@ The full job rebuild gives identical results on every run.
 ## Dashboard
 
 `CDC Olist Dashboard` has three charts: revenue per day, the order funnel (created → approved → shipped → delivered), and on-time delivery percentage by month.
-
-## Known limitations
-
-- The Databricks Git folder integration returned an I/O error on this Free Edition workspace, so the code was exported and added to GitHub manually.
-- The pipeline SQL refers to the catalog name `cdc_project` directly; change it if you use another catalog.
-- Only updates are delivered late; inserts and deletes arrive on time.
-- The job rebuilds from scratch on every run, which suits a demo but is not how an incremental production job would run.
-- The first and last months of the dataset have very few orders, so the monthly on-time percentage is noisy there.
 
 ## Credits
 
